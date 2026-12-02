@@ -23,6 +23,15 @@ body {
   background-image: var(--bg-scene);
   background-attachment: fixed;
   overflow-x: hidden;
+  /* 한글은 단어 단위로 줄바꿈, 띄어쓰기 없는 긴 글은 넘치지 않게 */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* 입력창 안의 줄바꿈은 기존대로 */
+textarea, input {
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 /* 옅은 별점: 어두운 테마에서만 보이는 고정 레이어 (밝은 테마는 opacity 0) */
