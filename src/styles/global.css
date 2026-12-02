@@ -1836,7 +1836,8 @@ img.stone-gem { filter: var(--stone-shadow); }
 
 .stone-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: start;
   gap: 8px;
 }
 
@@ -1863,7 +1864,18 @@ img.stone-gem { filter: var(--stone-shadow); }
   font-size: 11px;
   line-height: 1.2;
   text-align: center;
-  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 360px) {
+  .stone-cell {
+    padding-inline: 1px;
+  }
+
+  .stone-cell-name {
+    font-size: 10.5px;
+  }
 }
 
 .stone-detail {
