@@ -15,25 +15,42 @@ import { assertCards, normalizeBasic, normalizeDeep, normalizeFollowUp, parseDee
 import { authFailure, isAnonToken, readBearer, type AuthResult } from '../_shared/auth.ts';
 import { checkRateLimit, clientIp, hashIp, parseLimits, retryAfterSeconds, type HitResult } from '../_shared/rateLimit.ts';
 import { buildUsageRow, type UsageRow } from '../_shared/usage.ts';
-import { checkDeepAccess, DEEP_ACCESS_MESSAGES, fetchSubscriber, releaseDeepCredit, unusedTransactions, type DeepUsesStore } from '../_shared/purchases.ts';
+import { beginDeepAccess, DEEP_ACCESS_MESSAGES, fetchSubscriber, inputFingerprint, settleFailure, settleSuccess, unusedTransactions, type DeepBeginOutcome, type DeepLedger, type FollowUpBeginOutcome, type Settlement } from '../_shared/purchases.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-/** tarot_deep_uses 표 (supabase/sql/deep_uses.sql) 읽기·쓰기 */
-function createDeepUsesStore(admin: ReturnType<typeof createClient>): DeepUsesStore {
+/** tarot_deep_uses 표와 DB 함수 (supabase/sql/deep_uses.sql, deep_uses_v2.sql) */
+function createDeepLedger(admin: ReturnType<typeof createClient>): DeepLedger {
+  const one = <T>(data: unknown): T => (Array.isArray(data) ? data[0] : data) as T;
   return {
-    async load(userId, consultationId) {
-      const { data, error } = await admin.from('tarot_deep_uses').select('consultation_id, transaction_id').eq('user_id', userId);
+    async deepBegin(userId, consultationId, inputHash, requestId, candidates) {
+      const { data, error } = await admin.rpc('tarot_deep_begin', { p_user: userId, p_consultation: consultationId, p_input_hash: inputHash, p_request_id: requestId, p_candidates: candidates });
       if (error) throw new Error(error.message);
-      const rows = (data ?? []) as { consultation_id: string; transaction_id: string }[];
-      return { usedTransactionIds: rows.map((r) => r.transaction_id), thisConsultationUsed: rows.some((r) => r.consultation_id === consultationId) };
+      const row = one<{ outcome: DeepBeginOutcome; tx_id: string | null } | undefined>(data);
+      if (!row) throw new Error('tarot_deep_begin returned no row');
+      return { outcome: row.outcome, txId: row.tx_id ?? null };
     },
-    async record(userId, consultationId, transactionId) {
-      const { error } = await admin.from('tarot_deep_uses').insert({ user_id: userId, consultation_id: consultationId, transaction_id: transactionId });
+    async deepConfirm(userId, consultationId) {
+      const { error } = await admin.rpc('tarot_deep_confirm', { p_user: userId, p_consultation: consultationId });
       if (error) throw new Error(error.message);
     },
-    async release(userId, consultationId, transactionId) {
-      const { error } = await admin.from('tarot_deep_uses').delete().eq('user_id', userId).eq('consultation_id', consultationId).eq('transaction_id', transactionId);
+    async deepRelease(userId, consultationId, requestId) {
+      const { data, error } = await admin.rpc('tarot_deep_release', { p_user: userId, p_consultation: consultationId, p_request_id: requestId });
       if (error) throw new Error(error.message);
+      return data === true;
+    },
+    async followUpBegin(userId, consultationId, inputHash, limit) {
+      const { data, error } = await admin.rpc('tarot_followup_begin', { p_user: userId, p_consultation: consultationId, p_input_hash: inputHash, p_limit: limit });
+      if (error) throw new Error(error.message);
+      return one<FollowUpBeginOutcome>(data);
+    },
+    async followUpRefund(userId, consultationId) {
+      const { error } = await admin.rpc('tarot_followup_refund', { p_user: userId, p_consultation: consultationId });
+      if (error) throw new Error(error.message);
+    },
+    async usedTransactionIds(userId) {
+      const { data, error } = await admin.from('tarot_deep_uses').select('transaction_id').eq('user_id', userId);
+      if (error) throw new Error(error.message);
+      return ((data ?? []) as { transaction_id: string }[]).map((r) => r.transaction_id);
     },
   };
 }
@@ -144,15 +161,15 @@ Deno.serve(async (req) => {
   if (!user.ok) return json({ error: user.message }, user.status);
   const userId = user.userId;
   const revenueCatKey = Deno.env.get('REVENUECAT_SECRET_KEY') ?? '';
-  const deepUses = createDeepUsesStore(admin);
+  const ledger = createDeepLedger(admin);
 
   // 구매 상태 조회: 아직 상담에 쓰지 않은 심층 횟수 (앱의 심층 안내 화면이 묻습니다)
   if (body.kind === 'credits') {
     if (!revenueCatKey) return json({ deepCredits: 0, enforced: false });
     if (!userId) return json({ deepCredits: 0, enforced: true });
     try {
-      const [snap, used] = await Promise.all([fetchSubscriber(revenueCatKey, userId), deepUses.load(userId, '')]);
-      return json({ deepCredits: unusedTransactions(snap.deepTransactionIds, used.usedTransactionIds).length, enforced: true, adFree: snap.adFree });
+      const [snap, used] = await Promise.all([fetchSubscriber(revenueCatKey, userId), ledger.usedTransactionIds(userId)]);
+      return json({ deepCredits: unusedTransactions(snap.deepTransactionIds, used).length, enforced: true, adFree: snap.adFree });
     } catch (err) {
       console.error('[tarot-reading] credits lookup failed', err);
       return json({ error: '구매 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.' }, 502);
@@ -219,50 +236,50 @@ Deno.serve(async (req) => {
 
   // ── 심층 구매 확인 ──────────────────────────────
   // REVENUECAT_SECRET_KEY 가 설정된 뒤부터만 확인합니다(오픈 기간에는 무료). 기본 상담은 항상 무료.
-  // consumed: 이 요청에서 방금 사용 처리한 거래. 결과를 만들지 못하면 되돌립니다.
-  let consumed: string | null = null;
+  // 상담 한 건에 이용권을 묶고(예약), 결과를 돌려주면 확정, 확실히 실패하면 반환합니다 (규칙: supabase/README.md).
+  const requestId = crypto.randomUUID();
+  let settle: Settlement = { kind: 'none' };
   if (revenueCatKey && (request.kind === 'deep' || request.kind === 'followUp')) {
     try {
-      const access = await checkDeepAccess(request.kind, userId, request.input.consultationId, () => fetchSubscriber(revenueCatKey, userId!), deepUses);
+      const inputHash = await inputFingerprint(request.input.concern, request.input.cards);
+      const access = await beginDeepAccess(request.kind, userId, request.input.consultationId, inputHash, requestId, () => fetchSubscriber(revenueCatKey, userId!), ledger);
       if (!access.allowed) {
         await logUsage(buildUsageRow({ kind: request.kind, ok: false, errorKind: `payment:${access.reason}`, durationMs: Date.now() - startedAt, ipHash, userId }));
         return json({ error: DEEP_ACCESS_MESSAGES[access.reason], code: 'payment_required', reason: access.reason }, 402);
       }
-      if (access.consumed) {
-        consumed = access.consumed;
-        console.log(`[tarot-reading] deep credit used tx=${access.consumed}`);
-      }
+      settle = access.settle;
+      if (access.txId) console.log(`[tarot-reading] deep credit reserved tx=${access.txId}`);
     } catch (err) {
       console.error('[tarot-reading] purchase check failed', err);
       return json({ error: '구매 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.' }, 502);
     }
   }
 
-  /** 결과를 못 만들었을 때, 이 요청에서 방금 쓴 이용권을 되돌립니다 (이전 요청에서 쓴 것은 건드리지 않음). */
+  /** 결과를 못 만들었을 때 정산합니다 (예약한 요청이 넘겨받히지 않았을 때만 되돌림). */
   const releaseCredit = async () => {
-    if (!consumed || !userId || !request.input.consultationId) return;
+    if (settle.kind === 'none' || !userId || !request.input.consultationId) return;
     const consultationId = request.input.consultationId;
-    // 같은 상담에서 이 요청이 시작된 뒤 성공한 심층/추가 질문 요청이 있으면(동시 요청) 되돌리지 않습니다.
-    // 상담 id 는 사용 기록에 없으므로 같은 사용자의 성공 기록으로 보수적으로 판단합니다.
-    const otherSucceeded = async () => {
-      const { count, error } = await admin
-        .from('tarot_usage_log')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_id', userId)
-        .eq('ok', true)
-        .in('kind', ['deep', 'followUp'])
-        .gte('created_at', new Date(startedAt).toISOString());
-      if (error) throw new Error(error.message);
-      return (count ?? 0) > 0;
-    };
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const outcome = await releaseDeepCredit(deepUses, userId, consultationId, consumed, otherSucceeded);
-        console.log(`[tarot-reading] deep credit ${outcome} tx=${consumed}`);
+        const outcome = await settleFailure(settle, ledger, userId, consultationId, requestId);
+        console.log(`[tarot-reading] deep credit ${outcome}`);
         return;
       } catch (err) {
-        // 권한 오류(supabase/sql/deep_uses_delete_grant.sql 미적용 등)나 DB 장애. 이용권이 소진된 채 남을 수 있어 로그로 추적합니다.
-        console.error(`[tarot-reading] credit release FAILED (attempt ${attempt}) user=${userId} tx=${consumed}`, err instanceof Error ? err.message : 'unknown');
+        // 권한 오류나 DB 장애. 이용권이 소진된 채 남을 수 있어 로그로 추적합니다.
+        console.error(`[tarot-reading] credit settle FAILED (attempt ${attempt}) user=${userId}`, err instanceof Error ? err.message : 'unknown');
+      }
+    }
+  };
+
+  /** 결과를 돌려주기 전에 확정합니다. 실패해도 돈 낸 사용자의 결과는 막지 않습니다. */
+  const confirmCredit = async () => {
+    if (settle.kind === 'none' || !userId || !request.input.consultationId) return;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        await settleSuccess(settle, ledger, userId, request.input.consultationId);
+        return;
+      } catch (err) {
+        console.error(`[tarot-reading] credit confirm FAILED (attempt ${attempt}) user=${userId}`, err instanceof Error ? err.message : 'unknown');
       }
     }
   };
@@ -307,6 +324,7 @@ Deno.serve(async (req) => {
     const result = outcome.value;
     if (result.source && outcome.fallbackFrom.length > 0) result.source.fallbackFrom = outcome.fallbackFrom;
     console.log(`[tarot-reading] ok kind=${request.kind} via ${candidateLabel(outcome.candidate)}`);
+    await confirmCredit();
     await logUsage(buildUsageRow({ kind: request.kind, ok: true, provider: result.source?.provider, model: result.source?.model, promptVersion: result.source?.promptVersion, durationMs: Date.now() - startedAt, fallbackCount: outcome.fallbackFrom.length, ipHash, userId }));
     return json({ kind: request.kind, result });
   } catch (err) {

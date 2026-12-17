@@ -72,7 +72,17 @@ npm run server:secrets -- TAROT_MODELS="anthropic:claude-sonnet-5,gemini:auto,an
 - 시크릿 `REVENUECAT_SECRET_KEY`(RevenueCat 프로젝트의 비밀 API 키, `sk_…`)를 넣으면 deep/followUp 요청마다 RevenueCat 에서 사용자의 `deep_reading_1` 거래를 읽어 `tarot_deep_uses` 표에 상담(consultationId)과 묶습니다. 없으면 확인하지 않습니다(오픈 기간).
 - 표 생성: `npx supabase db query --linked --project-ref fvtarvatvqcozsrfetbf -f supabase/sql/deep_uses.sql` (실행됨)
 - 앱이 `{ "kind": "credits" }` 로 물으면 `{ deepCredits, enforced, adFree }` 를 돌려줍니다.
-- 거부 응답: 402 `{ error, code: "payment_required", reason: login_required | no_credit | no_consultation }`. 사용 기록표에는 `payment:<reason>` 으로 남습니다.
+- 거부 응답: 402 `{ error, code: "payment_required", reason: login_required | no_credit | no_consultation | input_mismatch | followup_used_up | deep_not_finished }`. 사용 기록표에는 `payment:<reason>` 으로 남습니다.
+
+### 이용권을 상담 한 건에 묶는 규칙 (v2)
+
+- `tarot_deep_uses` 행의 `status`: `reserved`(AI 호출 중) / `confirmed`(결과를 한 번 이상 돌려줌). 상태 변화는 DB 함수 5개(`tarot_deep_begin/confirm/release`, `tarot_followup_begin/refund`)가 사용자별 잠금 안에서 처리합니다.
+- 지문(`input_hash`): 고민 + 카드(자리 순, 방향 포함)의 SHA-256. 처음 결과를 받은 지문과 다르면 `input_mismatch`(새 고민은 새로 구매). 보충 내용·답변은 지문에 넣지 않습니다. 기존 행(지문 없음)은 새 함수의 첫 요청이 지문을 저장합니다.
+- 추가 질문: 확정된 상담에서만, 상담당 `DEEP_FOLLOWUP_LIMIT`(1, 앱 `DEEP_FOLLOWUP_TRIAL_COUNT` 와 같게)회. 결과를 못 만들면 횟수를 돌려줍니다.
+- 반환 규칙: 이용권을 예약한 요청이 확실히 실패했고 다른 요청에 넘겨받히지 않았을 때만 예약을 지웁니다. 그 밖에는 행을 남기고, 같은 상담의 재시도는 추가 결제 없이 이어받습니다(`resumed`/`rerun`).
+- SQL 실행(함수 배포보다 먼저): `npx supabase db query --linked --project-ref fvtarvatvqcozsrfetbf -f supabase/sql/deep_uses_v2.sql`
+- 확인 SQL(전체가 begin~rollback 이라 흔적이 남지 않음, 오류 없이 끝나면 통과): `npx supabase db query --linked --project-ref fvtarvatvqcozsrfetbf -f supabase/sql/deep_uses_v2_check.sql`
+- 배포 순서: v2 SQL → 확인 SQL → `npm run server:deploy`. 되돌리려면 함수만 이전 커밋으로 다시 배포합니다(추가한 열·함수는 그대로 둬도 옛 함수와 함께 동작: 새 열 기본값이 confirmed).
 
 ## 프롬프트 버전
 
