@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ShareDialog } from '../../components/ShareDialog';
 import { DeepReadingView } from '../../components/DeepReadingView';
 import { FollowUpPanel } from '../../components/FollowUpPanel';
 import { Notice } from '../../components/Notice';
@@ -133,6 +134,7 @@ function RecordDetail({ record, records, onBack, guardRef }: DetailProps) {
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [view, setView] = useState<'deep' | 'basic'>(record.deepResult ? 'deep' : 'basic');
   const memoOver = memo.length > MEMO_MAX_LENGTH;
   const memoDirty = memo !== record.followUpMemo;
@@ -197,10 +199,11 @@ function RecordDetail({ record, records, onBack, guardRef }: DetailProps) {
     }
   };
 
-  const share = async () => {
-    if (!shown) return;
+  const sharePlan = view === 'deep' && record.deepResult ? 'deep' : 'basic';
+  const share = async (text: string) => {
+    setShareOpen(false);
     try {
-      const how = await shareText(buildShareText({ plan: view === 'deep' && record.deepResult ? 'deep' : 'basic', concern: record.concern, cards: record.cards, result: shown }));
+      const how = await shareText(text);
       if (how !== 'cancelled') setFeedback({ ok: true, message: how === 'copied' ? '결과를 복사했어요. 원하는 곳에 붙여 넣으세요.' : '공유 창으로 보냈어요.' });
     } catch {
       setFeedback({ ok: false, message: '공유하지 못했어요. 잠시 뒤 다시 시도해 주세요.' });
@@ -253,7 +256,7 @@ function RecordDetail({ record, records, onBack, guardRef }: DetailProps) {
         <FollowUpPanel followUps={record.followUps} onAsk={async () => {}} readOnly />
       )}
 
-      <button type="button" className="btn btn--secondary btn--sub btn--block" onClick={share}>결과 공유하기</button>
+      <button type="button" className="btn btn--secondary btn--sub btn--block" onClick={() => { if (shown) setShareOpen(true); }}>결과 공유하기</button>
 
       <section className={`panel ${reflectionQuestion ? 'panel--reflection' : ''}`} aria-labelledby="memo-title">
         <div className="row-between">
@@ -290,6 +293,12 @@ function RecordDetail({ record, records, onBack, guardRef }: DetailProps) {
 
       <button type="button" className="btn btn--danger btn--sub btn--block" style={{ marginTop: -8 }} onClick={() => setConfirmDelete(true)}>기록 삭제</button>
 
+      <ShareDialog
+        open={shareOpen}
+        build={(includeConcern) => (shown ? buildShareText({ plan: sharePlan, concern: record.concern, cards: record.cards, result: shown, includeConcern }) : '')}
+        onShare={(text) => { void share(text); }}
+        onClose={() => setShareOpen(false)}
+      />
       <ConfirmDialog
         open={confirmDelete}
         title="이 기록을 삭제할까요?"

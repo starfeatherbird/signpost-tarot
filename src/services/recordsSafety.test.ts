@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { STORAGE_KEYS } from '../config/appConfig';
 import type { ConsultationRecord, ReadingResult } from '../domain/types';
-import { loadDeleted, reconcileOwner, saveDeleted } from './ownership';
-import { mergeRecords, mergeRemote, parseImportWithSkipped } from './records';
+import { cancelWipeOnLogout, loadDeleted, markWipeOnLogout, reconcileOwner, saveDeleted } from './ownership';
+import { logoutDescription } from './logoutNotice';
+import { countUnsynced, mergeRecords, mergeRemote, parseImportWithSkipped } from './records';
 import { createRemoteRecordStore } from './recordsRemote';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -192,5 +193,99 @@ describe('3차 지적 회귀 (R3-03, R3-10)', () => {
     const affected = await createRemoteRecordStore(client, 'u1').softDeleteIfNotNewer([{ id: 'a', at: '2026-09-11T00:00:00.000Z' }]);
     expect(affected).toEqual(['a']);
     expect(calls.find((c) => c.method === 'lte')?.args).toEqual(['updated_at', '2026-09-11T00:00:00.000Z']);
+  });
+});
+
+describe('로그아웃 시 기기 자료 삭제', () => {
+  let storage: ReturnType<typeof installFakeStorage>;
+  beforeEach(() => { storage = installFakeStorage(); });
+  const logoutAs = (userId: string) => { expect(markWipeOnLogout(userId)).toBe(true); };
+
+  it('로그아웃 뒤 비회원으로 열면 그 계정의 기록·초안·보관분·삭제 표식이 모두 사라진다', () => {
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('a1')]));
+    storage.setItem(STORAGE_KEYS.draft, JSON.stringify({ concern: 'A 의 고민' }));
+    reconcileOwner('A');
+    saveDeleted('A', { x: { at: 't' } });
+    storage.setItem('tarot-counsel.archive.A.records.v1', JSON.stringify([record('old')]));
+    storage.setItem('tarot-counsel.archive.A.draft.v1', JSON.stringify({ concern: '보관' }));
+    logoutAs('A');
+    expect(reconcileOwner(null)).toBe(true);
+    expect(storage.getItem(STORAGE_KEYS.records)).toBeNull();
+    expect(storage.getItem(STORAGE_KEYS.draft)).toBeNull();
+    expect(loadDeleted('A')).toEqual({});
+    for (const k of ['tarot-counsel.archive.A.records.v1', 'tarot-counsel.archive.A.draft.v1', 'tarot-counsel.owner.v1', 'tarot-counsel.pending-wipe.v1']) expect(storage.getItem(k)).toBeNull();
+    // 다시 로그인하면 빈 상태에서 시작 (기록은 서버에서 내려옴)
+    expect(reconcileOwner('A')).toBe(true);
+    expect(storage.getItem(STORAGE_KEYS.records)).toBeNull();
+  });
+
+  it('다른 계정의 보관분은 건드리지 않는다', () => {
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('a1')]));
+    reconcileOwner('A');
+    reconcileOwner('B'); // A 보관
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('b1')]));
+    logoutAs('B');
+    reconcileOwner(null);
+    expect(storage.getItem(STORAGE_KEYS.records)).toBeNull();
+    expect(storage.getItem('tarot-counsel.archive.A.records.v1')).not.toBeNull();
+  });
+
+  it('로그아웃이 실패해 표시를 거두면 아무것도 지워지지 않는다', () => {
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('a1')]));
+    reconcileOwner('A');
+    logoutAs('A');
+    cancelWipeOnLogout();
+    reconcileOwner('A');
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.records)!)).toHaveLength(1);
+  });
+
+  it('표시가 남은 채 같은 계정으로 다시 열려도(로그아웃 미완료) 지우지 않고 표시만 거둔다', () => {
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('a1')]));
+    reconcileOwner('A');
+    logoutAs('A');
+    expect(reconcileOwner('A')).toBe(true);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.records)!)).toHaveLength(1);
+    expect(storage.getItem('tarot-counsel.pending-wipe.v1')).toBeNull();
+  });
+
+  it('지우지 못하면 false 를 돌려주고 표시를 남겨 다시 시도하게 한다', () => {
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('a1')]));
+    reconcileOwner('A');
+    logoutAs('A');
+    const realRemove = storage.removeItem;
+    storage.removeItem = () => { throw new Error('blocked'); };
+    expect(reconcileOwner(null)).toBe(false);
+    storage.removeItem = realRemove;
+    expect(reconcileOwner(null)).toBe(true);
+    expect(storage.getItem(STORAGE_KEYS.records)).toBeNull();
+  });
+
+  it('처음부터 비회원으로 쓴 기록은 로그아웃 흐름과 무관하게 그대로다', () => {
+    storage.setItem(STORAGE_KEYS.records, JSON.stringify([record('g1')]));
+    expect(reconcileOwner(null)).toBe(true);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.records)!)).toHaveLength(1);
+    // 다른 계정의 로그아웃 표시가 있어도 소유자 표시가 없는 비회원 기록은 지우지 않는다
+    logoutAs('Z');
+    expect(reconcileOwner(null)).toBe(true);
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.records)!)).toHaveLength(1);
+  });
+});
+
+describe('올라가지 않은 기록 판정과 안내', () => {
+  const row = (r: ConsultationRecord, extra: object = {}) => ({ id: r.id, updated_at: r.updatedAt, deleted_at: null, ...extra });
+
+  it('서버에 같은 시각으로 올라간 기록은 0건, 없거나 오래됐거나 서버에서 삭제된 기록만 센다', () => {
+    const a = record('a'); const b = record('b'); const c = record('c', '2026-09-12T00:00:00.000Z'); const d = record('d');
+    expect(countUnsynced([a, b], [row(a), row(b)])).toBe(0);
+    expect(countUnsynced([a, b, c, d], [row(a), row(c, { updated_at: '2026-09-11T00:00:00.000Z' }), row(d, { deleted_at: '2026-09-13T00:00:00.000Z' })])).toBe(3); // b 없음, c 오래됨, d 삭제됨
+  });
+
+  it('안내문: 전부 올라갔으면 돌아온다고, 안 올라갔으면 되찾을 수 없다고 알린다', () => {
+    expect(logoutDescription({ status: 'safe' })).toContain('다시 로그인하면 돌아와요');
+    const warn = logoutDescription({ status: 'unsynced', records: 2, deletions: 1 });
+    expect(warn).toContain('아직 계정에 저장되지 않은 기록 2개가 있어요');
+    expect(warn).toContain('되찾을 수 없어요');
+    expect(warn).toContain('삭제 1건');
+    expect(logoutDescription({ status: 'unknown', records: 4 })).toContain('확인하지 못했어요');
   });
 });

@@ -4,6 +4,7 @@ import { APP_NAME } from '../config/appConfig';
 import {
   buildExport,
   clearAllRecords,
+  countUnsynced,
   mergeRecords,
   mergeRemote,
   parseImportWithSkipped,
@@ -20,6 +21,12 @@ import type { StorageResult } from '../services/storage';
 import { supabase } from '../services/supabase';
 
 type UpsertDraft = Parameters<typeof upsertRecord>[1];
+
+/** 로그아웃 전 확인 결과. safe: 전부 계정에 올라감 / unsynced: 올라가지 않은 기록(또는 서버에 반영되지 않은 삭제)이 남음 / unknown: 서버에 확인하지 못함 */
+export type LogoutCheck =
+  | { status: 'safe' }
+  | { status: 'unsynced'; records: number; deletions: number }
+  | { status: 'unknown'; records: number };
 
 export type SyncState = 'off' | 'syncing' | 'synced' | 'error';
 
@@ -167,7 +174,24 @@ export function useRecords(userId: string | null = null) {
     [remote, userId, commit, unmarkDeleted, enqueue, deleteOnServer],
   );
 
-  // 로그인/로그아웃 시: 로그인하면 한 번 맞추고, 로그아웃하면 동기화를 끕니다(기기 기록은 그대로).
+  /**
+   * 로그아웃 전 확인: 먼저 서버와 맞추고(못 올린 기록 올리기·삭제 재시도), 서버에서 다시 읽어 기기 기록이 모두 올라갔는지 대조합니다.
+   * 서버에서 읽지 못하면 올라갔다고 말할 수 없으므로 unknown 입니다.
+   */
+  const checkBeforeLogout = useCallback(async (): Promise<LogoutCheck> => {
+    if (!remote || !userId) return { status: 'safe' };
+    try {
+      await sync();
+      const rows = await enqueue(() => remote.fetchAll());
+      const records = countUnsynced(latest.current, rows);
+      const deletions = Object.values(loadDeleted(userId)).filter((m) => !m.done).length;
+      return records > 0 || deletions > 0 ? { status: 'unsynced', records, deletions } : { status: 'safe' };
+    } catch {
+      return { status: 'unknown', records: latest.current.length };
+    }
+  }, [remote, userId, sync, enqueue]);
+
+  // 로그인/로그아웃 시: 로그인하면 한 번 맞추고, 로그아웃하면 동기화를 끕니다(기기 자료는 로그아웃 때 ownership 이 지움).
   useEffect(() => {
     if (!remote) {
       setSyncStatus({ state: 'off', lastSyncAt: null, error: null });
@@ -287,7 +311,7 @@ export function useRecords(userId: string | null = null) {
     return result;
   }, [records, pushRemote, markDeleted, unmarkDeleted, deleteOnServer]);
 
-  return { records, save, updateMemo, update, remove, clearAll, exportJson, importFromText, sync, syncStatus, synced: !!remote };
+  return { records, save, updateMemo, update, remove, clearAll, exportJson, importFromText, sync, checkBeforeLogout, syncStatus, synced: !!remote };
 }
 
 export type RecordsApi = ReturnType<typeof useRecords>;

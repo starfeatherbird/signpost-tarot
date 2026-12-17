@@ -4,10 +4,12 @@ import { Notice } from '../../components/Notice';
 import { StoneGem } from '../../components/StoneGem';
 import { APP_NAME, APP_VERSION } from '../../config/appConfig';
 import { STONES } from '../../data/stones';
+import { logoutDescription } from '../../services/logoutNotice';
+import { cancelWipeOnLogout, markWipeOnLogout } from '../../services/ownership';
 import { getRecordStone } from '../../services/reflection';
 import type { AuthApi } from '../../state/useAuth';
 import type { PurchasesApi } from '../../state/usePurchases';
-import type { RecordsApi } from '../../state/useRecords';
+import type { LogoutCheck, RecordsApi } from '../../state/useRecords';
 import type { Theme } from '../../state/useTheme';
 import { pickTextFile, saveTextFile } from '../../utils/download';
 import { formatDateTime } from '../../utils/format';
@@ -157,19 +159,51 @@ function AccountPanel({ auth, records }: { auth: AuthApi; records: RecordsApi })
     setBusy(false);
   };
 
-  const logout = async () => {
+  // 로그아웃: 먼저 기록이 모두 계정에 올라갔는지 확인하고, 확인 창에서 안내한 뒤 기기 자료를 지우며 로그아웃합니다.
+  const [logoutCheck, setLogoutCheck] = useState<LogoutCheck | null>(null);
+  const askLogout = async () => {
     setBusy(true);
+    setNote(null);
+    setLogoutCheck(await records.checkBeforeLogout());
+    setBusy(false);
+  };
+  const logout = async () => {
+    setLogoutCheck(null);
+    const userId = auth.user?.id;
+    if (!userId) return;
+    setBusy(true);
+    // 지울 계정을 먼저 표시해 두면, 로그아웃이 끝나 비회원 화면이 열릴 때 기기 자료가 지워집니다.
+    if (!markWipeOnLogout(userId)) {
+      setNote({ ok: false, message: '이 기기의 저장 공간에 접근하지 못해 로그아웃하지 않았어요. 잠시 뒤 다시 시도해 주세요.' });
+      setBusy(false);
+      return;
+    }
     const err = await auth.signOut();
-    setNote(err ? { ok: false, message: `로그아웃하지 못했어요. ${err}` } : { ok: true, message: '로그아웃했어요. 이 기기의 기록은 그대로 남아 있어요.' });
+    if (err) {
+      cancelWipeOnLogout();
+      setNote({ ok: false, message: `로그아웃하지 못했어요. ${err}` });
+    }
     setBusy(false);
   };
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const deleteAccount = async () => {
     setConfirmDelete(false);
+    const userId = auth.user?.id;
+    if (!userId) return;
     setBusy(true);
+    setNote(null);
+    // 로그아웃과 같은 방식: 지울 계정을 먼저 표시해 두면, 삭제가 끝나 비회원 화면이 열릴 때 기기 자료도 지워집니다.
+    if (!markWipeOnLogout(userId)) {
+      setNote({ ok: false, message: '이 기기의 저장 공간에 접근하지 못해 계정을 삭제하지 않았어요. 잠시 뒤 다시 시도해 주세요.' });
+      setBusy(false);
+      return;
+    }
     const err = await auth.deleteAccount();
-    setNote(err ? { ok: false, message: `계정을 삭제하지 못했어요. ${err}` } : { ok: true, message: '계정과 클라우드 기록을 삭제했어요. 이 기기의 기록은 남아 있어요.' });
+    if (err) {
+      cancelWipeOnLogout();
+      setNote({ ok: false, message: `계정을 삭제하지 못했어요. ${err}` });
+    }
     setBusy(false);
   };
 
@@ -198,13 +232,25 @@ function AccountPanel({ auth, records }: { auth: AuthApi; records: RecordsApi })
           {note && <Notice kind={note.ok ? 'success' : 'error'} role="status">{note.message}</Notice>}
           <div className="btn-pair">
             <button type="button" className="btn btn--secondary btn--sub" onClick={() => void records.sync()} disabled={syncStatus.state === 'syncing'}>기록 다시 불러오기</button>
-            <button type="button" className="btn btn--text btn--sub" onClick={logout} disabled={busy}>로그아웃</button>
+            <button type="button" className="btn btn--text btn--sub" onClick={() => void askLogout()} disabled={busy}>로그아웃</button>
           </div>
           <button type="button" className="link-button account-delete" onClick={() => setConfirmDelete(true)} disabled={busy}>계정 삭제</button>
           <ConfirmDialog
+            open={logoutCheck !== null}
+            title="로그아웃할까요?"
+            description={logoutDescription(logoutCheck)}
+            actions={[
+              logoutCheck?.status === 'safe'
+                ? { label: '로그아웃', kind: 'primary', onClick: () => { void logout(); } }
+                : { label: '기록을 지우고 로그아웃', kind: 'danger', onClick: () => { void logout(); } },
+              { label: '취소', kind: 'secondary', onClick: () => setLogoutCheck(null) },
+            ]}
+            onDismiss={() => setLogoutCheck(null)}
+          />
+          <ConfirmDialog
             open={confirmDelete}
             title="계정을 삭제할까요?"
-            description="계정과 클라우드에 저장된 모든 상담 기록, 심층 상담 구매 사용 내역이 즉시 지워지고 되돌릴 수 없어요. 이 기기에 있는 기록은 남아요."
+            description="계정과 클라우드에 저장된 모든 상담 기록, 심층 상담 구매 사용 내역이 즉시 지워지고 되돌릴 수 없어요. 이 기기에 있는 기록과 작성 중이던 상담도 함께 지워져요. 남기고 싶은 기록은 먼저 파일로 저장해 두세요."
             actions={[
               { label: '계정 삭제하기', kind: 'danger', onClick: () => { void deleteAccount(); } },
               { label: '취소', kind: 'secondary', onClick: () => setConfirmDelete(false) },

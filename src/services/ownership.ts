@@ -7,12 +7,16 @@ import { readJson, removeKey, writeJson, type StorageResult } from './storage';
  * - 비회원 → 로그인: 기기의 기록은 그 계정의 것이 됩니다(기존 동작 유지).
  * - 계정 A → 계정 B: A 의 기록·초안은 삭제하지 않고 A 이름의 보관 키로 옮기며, B 는 빈 상태(또는 B 의 보관분)로 시작합니다.
  *   A 가 다시 로그인하면 보관분이 되살아납니다.
- * - 로그아웃(비회원으로 돌아감)에서는 아무것도 옮기지 않습니다. 기기의 기록이 남는다는 기존 안내를 따릅니다.
+ * - 로그아웃: 서버에 올라간 것을 확인한 뒤(또는 사용자가 알고 동의한 뒤) 그 계정의 기기 기록·초안·보관분·삭제 표식을 모두 지우고 빈 비회원 공간으로 돌아갑니다.
+ *   로그아웃 직전에 '지울 계정' 표시를 남기고, 비회원으로 다시 열리는 시점(reconcileOwner)에 실제로 지웁니다.
+ *   로그아웃이 실패하면 표시를 거두므로 아무것도 지워지지 않습니다. 처음부터 비회원으로 쓴 기록은 계정이 없었으므로 이 흐름과 무관합니다.
  */
 
 const OWNER_KEY = 'tarot-counsel.owner.v1';
 const archiveKey = (owner: string, kind: 'records' | 'draft') => `tarot-counsel.archive.${owner}.${kind}.v1`;
 const deletedKey = (owner: string) => `tarot-counsel.deleted.${owner}.v1`;
+
+const PENDING_WIPE_KEY = 'tarot-counsel.pending-wipe.v1';
 
 const isString = (v: unknown): v is string => typeof v === 'string';
 const isArray = (v: unknown): v is unknown[] => Array.isArray(v);
@@ -25,6 +29,14 @@ const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v =
  * 어느 단계에서 멈춰도 보관본이 유일한 사본이 되는 순간이 없고, 다시 호출하면 이어서 마칩니다.
  */
 export function reconcileOwner(userId: string | null): boolean {
+  const pending = readJson(PENDING_WIPE_KEY, isString);
+  if (pending) {
+    if (userId === pending) {
+      removeKey(PENDING_WIPE_KEY); // 로그아웃이 끝나지 않았음(아직 같은 계정): 지우지 않습니다.
+    } else if (!wipeAccountData(pending) || !removeKey(PENDING_WIPE_KEY).ok) {
+      return false; // 못 지웠으면 표시를 남겨 다시 시도하게 합니다.
+    }
+  }
   if (!userId) return true;
   const owner = readJson(OWNER_KEY, isString) ?? '';
 
@@ -80,4 +92,32 @@ export function loadDeleted(userId: string): DeletedMap {
 
 export function saveDeleted(userId: string, deleted: DeletedMap): StorageResult {
   return Object.keys(deleted).length === 0 ? removeKey(deletedKey(userId)) : writeJson(deletedKey(userId), deleted);
+}
+
+/** 로그아웃 직전에 호출: 이 계정의 기기 자료를 다음 번 비회원 시작 때 지우도록 표시합니다. 표시에 실패하면 false(로그아웃하지 말 것). */
+export function markWipeOnLogout(userId: string): boolean {
+  return writeJson(PENDING_WIPE_KEY, userId).ok;
+}
+
+/** 로그아웃에 실패했을 때 표시를 거둡니다. */
+export function cancelWipeOnLogout(): void {
+  removeKey(PENDING_WIPE_KEY);
+}
+
+/**
+ * 그 계정의 것으로 기기에 남은 자료를 모두 지웁니다: 보관분(기록·초안), 삭제 표식, 그리고 소유자 표시가 그 계정이면 기기의 기록·초안·소유자 표시.
+ * 다른 계정의 보관분이나 소유자 표시가 없는 비회원 자료는 건드리지 않습니다. 여러 번 불러도 안전하며, 모두 성공하면 true.
+ */
+export function wipeAccountData(userId: string): boolean {
+  let ok = true;
+  const run = (r: StorageResult) => { if (!r.ok) ok = false; };
+  run(removeKey(archiveKey(userId, 'records')));
+  run(removeKey(archiveKey(userId, 'draft')));
+  run(removeKey(deletedKey(userId)));
+  if ((readJson(OWNER_KEY, isString) ?? '') === userId) {
+    run(removeKey(STORAGE_KEYS.records));
+    run(removeKey(STORAGE_KEYS.draft));
+    if (ok) run(removeKey(OWNER_KEY)); // 소유자 표시는 마지막에 지워, 중간에 멈춰도 다시 이어서 지울 수 있게 합니다.
+  }
+  return ok;
 }

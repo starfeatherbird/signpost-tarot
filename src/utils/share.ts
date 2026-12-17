@@ -10,6 +10,8 @@ interface ShareInput {
   concern: string;
   cards: DrawnCard[];
   result: ReadingResult | DeepReadingResult;
+  /** 고민 원문을 글에 넣을지. 기본은 넣지 않습니다(내밀한 내용이라 보내는 사람이 고르게 함). */
+  includeConcern?: boolean;
 }
 
 function isDeep(result: ReadingResult | DeepReadingResult): result is DeepReadingResult {
@@ -17,7 +19,7 @@ function isDeep(result: ReadingResult | DeepReadingResult): result is DeepReadin
 }
 
 /** 결과를 메신저·메모에 붙여 넣기 좋은 순수 텍스트로 만듭니다. */
-export function buildShareText({ plan, concern, cards, result }: ShareInput): string {
+export function buildShareText({ plan, concern, cards, result, includeConcern = false }: ShareInput): string {
   const cardLine = cards
     .map((c) => {
       const card = getCard(c.cardId);
@@ -28,7 +30,7 @@ export function buildShareText({ plan, concern, cards, result }: ShareInput): st
   const lines: string[] = [
     `[${APP_NAME} · ${PLANS[plan].name}]`,
     '',
-    `고민: ${concern.trim()}`,
+    ...(includeConcern ? [`고민: ${concern.trim()}`] : []),
     `카드: ${cardLine}`,
     '',
     '■ 먼저 제안드리는 방향',

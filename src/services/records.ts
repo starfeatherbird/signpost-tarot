@@ -281,6 +281,18 @@ export function mergeRemote(local: ConsultationRecord[], remote: RemoteRowLike[]
   return { records, toUpload, skipped };
 }
 
+/**
+ * 서버에서 막 내려받은 행(rows)과 비교해, 아직 계정에 올라가지 않은 기기 기록의 수를 셉니다.
+ * 서버에 행이 없거나, 서버 행이 더 오래됐거나, 서버에서 삭제 표시된 기록이 해당합니다.
+ */
+export function countUnsynced(local: ConsultationRecord[], rows: Pick<RemoteRowLike, 'id' | 'updated_at' | 'deleted_at'>[]): number {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  return local.filter((r) => {
+    const row = byId.get(r.id);
+    return !row || !!row.deleted_at || Date.parse(row.updated_at) < Date.parse(r.updatedAt);
+  }).length;
+}
+
 export function createId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();

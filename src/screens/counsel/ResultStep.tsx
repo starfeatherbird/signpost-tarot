@@ -10,6 +10,7 @@ import type { Answer } from '../../domain/types';
 import { isRemoteAnalysis } from '../../services/analysis';
 import { getDrawnCards, type SaveStatus, type SessionAction, type SessionState } from '../../state/session';
 import { formatDateTime } from '../../utils/format';
+import { ShareDialog } from '../../components/ShareDialog';
 import { buildShareText, shareText } from '../../utils/share';
 
 export interface SaveFeedback {
@@ -101,11 +102,13 @@ export function ResultActions({ state, dispatch, onSave, onReanalyze, onNew, sav
   const [shareNote, setShareNote] = useState<string | null>(null);
   const supplementOver = state.supplement.length > SUPPLEMENT_MAX_LENGTH;
 
-  const share = async () => {
-    const result = state.step === 'deepResult' && state.deepResult ? state.deepResult : state.result ?? state.deepResult;
-    if (!result) return;
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareResult = () => (state.step === 'deepResult' && state.deepResult ? state.deepResult : state.result ?? state.deepResult);
+
+  const share = async (text: string) => {
+    setShareOpen(false);
     try {
-      const how = await shareText(buildShareText({ plan: state.plan, concern: state.concern, cards: getDrawnCards(state), result }));
+      const how = await shareText(text);
       setShareNote(how === 'copied' ? '결과를 복사했어요. 원하는 곳에 붙여 넣으세요.' : how === 'shared' ? '공유 창으로 보냈어요.' : null);
     } catch {
       setShareNote('공유하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
@@ -127,7 +130,7 @@ export function ResultActions({ state, dispatch, onSave, onReanalyze, onNew, sav
           </button>
         )}
         <div className="btn-pair">
-          <button type="button" className="btn btn--secondary btn--sub" onClick={share}>공유하기</button>
+          <button type="button" className="btn btn--secondary btn--sub" onClick={() => { if (shareResult()) setShareOpen(true); }}>공유하기</button>
           <button
             type="button"
             className="btn btn--secondary btn--sub"
@@ -141,6 +144,15 @@ export function ResultActions({ state, dispatch, onSave, onReanalyze, onNew, sav
         <button type="button" className="btn btn--text btn--sub btn--block" onClick={onNew}>새 상담 시작</button>
       </div>
       {shareNote && <Notice kind="success" role="status">{shareNote}</Notice>}
+      <ShareDialog
+        open={shareOpen}
+        build={(includeConcern) => {
+          const result = shareResult();
+          return result ? buildShareText({ plan: state.plan, concern: state.concern, cards: getDrawnCards(state), result, includeConcern }) : '';
+        }}
+        onShare={(text) => { void share(text); }}
+        onClose={() => setShareOpen(false)}
+      />
 
       {supplementOpen && (
         <section className="panel" id="supplement-area" aria-labelledby="supp-title">

@@ -90,7 +90,7 @@ export function useAuth() {
     return error ? error.message : null;
   }, []);
 
-  /** 계정과 클라우드 기록을 서버에서 지우고(rpc delete_my_account) 로그아웃합니다. 기기의 기록은 남습니다. */
+  /** 계정과 클라우드 기록을 서버에서 지우고(rpc delete_my_account) 로그아웃합니다. 기기의 기록은 호출한 화면이 ownership 의 지우기 표시로 함께 지웁니다. */
   const deleteAccount = useCallback(async (): Promise<string | null> => {
     if (!supabase) return '로그인을 사용할 수 없어요.';
     const { error } = await supabase.rpc('delete_my_account');

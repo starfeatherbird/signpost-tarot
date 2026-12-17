@@ -13,7 +13,7 @@ const basic: ReadingResult = {
 
 describe('결과 공유 텍스트', () => {
   it('고민·카드(역방향 표시)·5개 항목이 순서대로 들어간다', () => {
-    const t = buildShareText({ plan: 'basic', concern: '고민이에요', cards, result: basic });
+    const t = buildShareText({ plan: 'basic', concern: '고민이에요', cards, result: basic, includeConcern: true });
     expect(t).toContain('[이정표 · 무료 기본 상담]');
     expect(t).toContain('고민: 고민이에요');
     expect(t).toContain('현재의 핵심: 탑 · 놓치고 있는 관점: 연인(역방향) · 다음 움직임: 세계');
@@ -22,6 +22,15 @@ describe('결과 공유 텍스트', () => {
     expect(t).not.toContain('선택지 비교');
     expect(t).not.toContain('상징 스톤');
     expect(t).toContain('최종 선택은 스스로');
+  });
+
+  it('고민 원문은 고르지 않으면 들어가지 않는다', () => {
+    const off = buildShareText({ plan: 'basic', concern: '아주 내밀한 고민', cards, result: basic });
+    expect(off).not.toContain('아주 내밀한 고민');
+    expect(off).not.toContain('고민:');
+    expect(off).toContain('카드: 현재의 핵심');
+    expect(buildShareText({ plan: 'basic', concern: '아주 내밀한 고민', cards, result: basic, includeConcern: false })).toBe(off);
+    expect(buildShareText({ plan: 'basic', concern: '아주 내밀한 고민', cards, result: basic, includeConcern: true })).toContain('고민: 아주 내밀한 고민');
   });
 
   it('스톤과 돌아볼 질문이 있으면 마지막에 붙는다', () => {
