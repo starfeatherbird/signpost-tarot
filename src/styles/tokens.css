@@ -20,12 +20,13 @@
 
   --color-text: #f3eee4;
   --color-text-muted: #b8bfcc;
-  --color-text-faint: #7e889b;
+  --color-text-faint: #8d97a9;
 
   --color-danger: #d9736b;
   --color-danger-bg: #3a2226;
   --color-danger-border: #7a3e3e;
   --color-success: #6fbf8e;
+  --color-success-text: #6fbf8e;
   --color-success-bg: #17322a;
   --color-success-border: #2f5b44;
   --color-card-title: #c9d3e3;
@@ -81,12 +82,13 @@
 
   --color-text: #14243d;
   --color-text-muted: #4a5a73;
-  --color-text-faint: #74819a;
+  --color-text-faint: #58657f;
 
   --color-danger: #b8524a;
   --color-danger-bg: #fbeae8;
   --color-danger-border: #e8b9b4;
   --color-success: #2f8f5b;
+  --color-success-text: #1f7347;
   --color-success-bg: #e6f4eb;
   --color-success-border: #e6f4eb;
   --color-card-title: #3e4e68;

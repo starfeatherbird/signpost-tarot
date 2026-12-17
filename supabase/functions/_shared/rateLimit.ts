@@ -93,7 +93,8 @@ export interface Caller {
  * 한도를 모두 세고, 하나라도 넘으면 막습니다.
  * - 로그인하지 않은 요청: IP 시간당/하루 + 전체 하루
  * - 로그인한 요청: 사용자 시간당/하루 + 전체 하루 (같은 와이파이의 다른 사람에게 막히지 않도록 IP 는 세지 않음)
- * (막힌 요청도 횟수에 포함되므로, 계속 두드려도 창이 지나야 풀립니다.)
+ * 개인·IP 한도에서 막히면 그 자리에서 끝내고 전체(global) 카운터는 올리지 않습니다.
+ * (한 사용자의 거절된 요청이 전체 하루 예산을 소진해 다른 사용자까지 막는 일을 막기 위함입니다.)
  */
 export async function checkRateLimit(hit: HitFn, caller: Caller | string, limits: RateLimits): Promise<RateLimitDecision> {
   const { ipHash, userId } = typeof caller === 'string' ? { ipHash: caller, userId: null } : caller;
@@ -108,14 +109,11 @@ export async function checkRateLimit(hit: HitFn, caller: Caller | string, limits
         { scope: 'ip-day', key: `ip:${ipHash}:day`, window: DAY, limit: limits.perIpDay },
         { scope: 'global-day', key: 'global:day', window: DAY, limit: limits.globalDay },
       ];
-  let blocked: RateLimitDecision | null = null;
   for (const c of checks) {
     const result = await hit(c.key, c.window, c.limit);
-    if (!result.allowed && !blocked) {
-      blocked = { allowed: false, scope: c.scope, resetAt: result.reset_at, message: MESSAGES[c.scope] };
-    }
+    if (!result.allowed) return { allowed: false, scope: c.scope, resetAt: result.reset_at, message: MESSAGES[c.scope] };
   }
-  return blocked ?? { allowed: true };
+  return { allowed: true };
 }
 
 /** 429 응답에 넣을 Retry-After(초) */

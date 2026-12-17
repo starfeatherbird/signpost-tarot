@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { DeepReadingView } from '../../components/DeepReadingView';
 import { FollowUpPanel } from '../../components/FollowUpPanel';
@@ -27,14 +27,43 @@ interface Props {
   /** 탭에 들어올 때 바로 열 기록 (상담실의 "돌아볼 고민" 에서 진입) */
   initialId?: string | null;
   onStartNew: () => void;
+  navRef?: MutableRefObject<RecordsNav | null>;
 }
 
-export function RecordsScreen({ records, initialId = null, onStartNew }: Props) {
+/** 상위(App)가 탭 이동·뒤로 가기 앞에서 호출하는 이탈 확인 통로. */
+export interface RecordsNav {
+  /** 저장하지 않은 메모가 있으면 확인 창을 띄우고 true(이동 보류). 없으면 false(바로 이동). 확인 후 나가기로 하면 proceed 를 부릅니다. */
+  guardLeave: (proceed: () => void) => boolean;
+  /** 상세가 열려 있으면 목록으로 돌아가고 true(같은 확인 포함). 목록이면 false. */
+  closeDetail: () => boolean;
+}
+
+type LeaveGuard = (proceed: () => void) => boolean;
+
+export function RecordsScreen({ records, initialId = null, onStartNew, navRef }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(initialId);
   const selected = records.records.find((r) => r.id === selectedId) ?? null;
+  const detailGuardRef = useRef<LeaveGuard | null>(null);
+
+  useEffect(() => {
+    if (!navRef) return;
+    const nav: RecordsNav = {
+      guardLeave: (proceed) => detailGuardRef.current?.(proceed) ?? false,
+      closeDetail: () => {
+        if (!detailGuardRef.current) return false;
+        const back = () => setSelectedId(null);
+        if (!detailGuardRef.current(back)) back();
+        return true;
+      },
+    };
+    navRef.current = nav;
+    return () => {
+      if (navRef.current === nav) navRef.current = null;
+    };
+  }, [navRef]);
 
   if (selected) {
-    return <RecordDetail record={selected} records={records} onBack={() => setSelectedId(null)} />;
+    return <RecordDetail record={selected} records={records} onBack={() => setSelectedId(null)} guardRef={detailGuardRef} />;
   }
 
   if (records.records.length === 0) {
@@ -96,10 +125,12 @@ interface DetailProps {
   record: ConsultationRecord;
   records: RecordsApi;
   onBack: () => void;
+  guardRef: MutableRefObject<LeaveGuard | null>;
 }
 
-function RecordDetail({ record, records, onBack }: DetailProps) {
+function RecordDetail({ record, records, onBack, guardRef }: DetailProps) {
   const [memo, setMemo] = useState(record.followUpMemo);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [view, setView] = useState<'deep' | 'basic'>(record.deepResult ? 'deep' : 'basic');
@@ -115,6 +146,36 @@ function RecordDetail({ record, records, onBack }: DetailProps) {
     window.scrollTo({ top: 0 });
   }, []);
 
+  // 메모가 저장된 값과 달라졌을 때만 이동을 보류하고 확인을 띄웁니다. 렌더마다 최신 값으로 갱신합니다.
+  const guard: LeaveGuard = (proceed) => {
+    if (!memoDirty) return false;
+    setPendingLeave(() => proceed);
+    return true;
+  };
+  const guardLatest = useRef(guard);
+  guardLatest.current = guard;
+  useEffect(() => {
+    const fn: LeaveGuard = (proceed) => guardLatest.current(proceed);
+    guardRef.current = fn;
+    return () => {
+      if (guardRef.current === fn) guardRef.current = null;
+    };
+  }, [guardRef]);
+
+  const leaveAfterSave = () => {
+    const proceed = pendingLeave;
+    if (memoOver) return;
+    const result = records.updateMemo(record.id, memo);
+    setPendingLeave(null);
+    if (result.ok) proceed?.();
+    else setFeedback({ ok: false, message: `저장하지 못했어요. ${result.reason}` });
+  };
+  const leaveDiscard = () => {
+    const proceed = pendingLeave;
+    setPendingLeave(null);
+    proceed?.();
+  };
+
   useEffect(() => {
     if (!feedback?.ok) return;
     const t = setTimeout(() => setFeedback(null), 3000);
@@ -129,7 +190,11 @@ function RecordDetail({ record, records, onBack }: DetailProps) {
 
   const toggleAction = (action: string) => {
     const next = record.actionChecks.includes(action) ? record.actionChecks.filter((a) => a !== action) : [...record.actionChecks, action];
-    records.update(record.id, { actionChecks: next });
+    const result = records.update(record.id, { actionChecks: next });
+    if (!result.ok) {
+      setFeedback({ ok: false, message: `체크를 저장하지 못했어요. ${result.reason}` });
+      return;
+    }
   };
 
   const share = async () => {
@@ -152,7 +217,7 @@ function RecordDetail({ record, records, onBack }: DetailProps) {
   return (
     <div className="screen">
       <div className="screen-head">
-        <button type="button" className="back-button" onClick={onBack} aria-label="기록 목록으로">‹</button>
+        <button type="button" className="back-button" onClick={() => { if (!guard(onBack)) onBack(); }} aria-label="기록 목록으로">‹</button>
         <div className="row-between">
           <span className={`tag ${record.plan === 'deep' ? '' : 'tag--outline'}`}>{PLANS[record.plan].name}</span>
           <span className="caption">{formatDateTime(record.createdAt)}</span>
@@ -228,12 +293,24 @@ function RecordDetail({ record, records, onBack }: DetailProps) {
       <ConfirmDialog
         open={confirmDelete}
         title="이 기록을 삭제할까요?"
-        description="이 상담 기록이 이 기기에서 지워지고 되돌릴 수 없어요."
+        description={records.synced ? '이 상담 기록이 이 계정의 모든 기기에서 삭제되고 되돌릴 수 없어요.' : '이 상담 기록이 이 기기에서 지워지고 되돌릴 수 없어요.'}
         actions={[
           { label: '삭제하기', kind: 'danger', onClick: remove },
           { label: '취소', kind: 'secondary', onClick: () => setConfirmDelete(false) },
         ]}
         onDismiss={() => setConfirmDelete(false)}
+      />
+
+      <ConfirmDialog
+        open={pendingLeave !== null}
+        title="저장하지 않은 메모가 있어요"
+        description="지금 나가면 적은 내용이 사라져요."
+        actions={[
+          ...(memoOver ? [] : [{ label: '저장하고 나가기', kind: 'primary' as const, onClick: leaveAfterSave }]),
+          { label: '버리기', kind: 'danger', onClick: leaveDiscard },
+          { label: '계속 작성', kind: 'secondary', onClick: () => setPendingLeave(null) },
+        ]}
+        onDismiss={() => setPendingLeave(null)}
       />
     </div>
   );

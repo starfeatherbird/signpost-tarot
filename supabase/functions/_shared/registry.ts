@@ -88,9 +88,10 @@ export async function runWithFallback<T>(
       if (fallbackFrom.length > 0) log(`fallback → ${candidateLabel(candidate)} (skipped: ${fallbackFrom.join(' | ')})`);
       return { value, candidate, fallbackFrom };
     } catch (err) {
-      lastError = err;
+      lastError = err instanceof ProviderError ? err : new ProviderError('예기치 않은 오류', 'network');
       const kind = err instanceof ProviderError ? err.kind : 'network';
-      const reason = err instanceof Error ? err.message : String(err);
+      // ProviderError 의 메시지만 신뢰합니다(공급자 원문·URL 이 들어가지 않게 만들어짐). 그 밖의 예외는 일반 문구로.
+      const reason = err instanceof ProviderError ? err.message : '예기치 않은 오류';
       fallbackFrom.push(`${candidateLabel(candidate)} — ${kind}: ${reason.slice(0, 160)}`);
       log(`candidate failed ${candidateLabel(candidate)} [${kind}] ${reason}`);
     }

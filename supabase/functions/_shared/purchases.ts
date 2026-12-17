@@ -49,6 +49,8 @@ export interface DeepUsesStore {
   load(userId: string, consultationId: string): Promise<{ usedTransactionIds: string[]; thisConsultationUsed: boolean }>;
   /** 거래를 상담에 묶습니다 */
   record(userId: string, consultationId: string, transactionId: string): Promise<void>;
+  /** 이 요청에서 방금 묶은 거래를 되돌립니다 (결과를 만들지 못했을 때 이용권이 소진되지 않게) */
+  release(userId: string, consultationId: string, transactionId: string): Promise<void>;
 }
 
 export type DeepAccess = { allowed: true; consumed?: string } | { allowed: false; reason: 'login_required' | 'no_credit' | 'no_consultation' };
@@ -74,6 +76,28 @@ export async function checkDeepAccess(
   if (!next) return { allowed: false, reason: 'no_credit' };
   await store.record(userId, consultationId, next);
   return { allowed: true, consumed: next };
+}
+
+/**
+ * 결과를 만들지 못한 요청이 방금 묶은 거래를 되돌립니다.
+ * 같은 상담의 다른 요청이 그 사이 성공했을 수 있으면(otherSucceeded) 되돌리지 않습니다 —
+ * 성공한 상담의 이용권이 다시 쓸 수 있는 상태가 되고 후속 질문이 막히는 것을 피하기 위해서입니다.
+ * 확인에 실패해도(예외) 되돌리지 않는 쪽으로 처리합니다. 되돌렸는지 여부를 돌려줍니다.
+ */
+export async function releaseDeepCredit(
+  store: DeepUsesStore,
+  userId: string,
+  consultationId: string,
+  transactionId: string,
+  otherSucceeded: () => Promise<boolean>,
+): Promise<'released' | 'kept'> {
+  try {
+    if (await otherSucceeded()) return 'kept';
+  } catch {
+    return 'kept';
+  }
+  await store.release(userId, consultationId, transactionId);
+  return 'released';
 }
 
 export const DEEP_ACCESS_MESSAGES: Record<Exclude<DeepAccess, { allowed: true }>['reason'], string> = {

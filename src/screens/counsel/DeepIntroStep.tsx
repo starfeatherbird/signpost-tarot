@@ -27,6 +27,7 @@ export function DeepIntroStep({ state, dispatch, auth, purchases, onOpenSpace }:
 
   const [credits, setCredits] = useState<{ deepCredits: number; enforced: boolean } | null | undefined>(undefined);
   const [note, setNote] = useState<string | null>(null);
+  const [creditsTry, setCreditsTry] = useState(0);
 
   // 결제 환경에서는 서버에 "쓰지 않은 심층 횟수"를 물어 본 뒤 버튼을 정합니다.
   useEffect(() => {
@@ -35,7 +36,7 @@ export function DeepIntroStep({ state, dispatch, auth, purchases, onOpenSpace }:
     setCredits(undefined);
     fetchCredits().then((c) => { if (active) setCredits(c); });
     return () => { active = false; };
-  }, [purchases.available, auth.user?.id]);
+  }, [purchases.available, auth.user?.id, creditsTry]);
 
   const buyAndStart = async () => {
     setNote(null);
@@ -51,11 +52,19 @@ export function DeepIntroStep({ state, dispatch, auth, purchases, onOpenSpace }:
   } else if (!auth.user) {
     notice = '심층 상담은 로그인한 계정에 묶여 보관돼요. 내 공간에서 로그인한 뒤 이어서 진행해 주세요.';
     action = <button type="button" className="btn btn--primary btn--block" onClick={onOpenSpace}>내 공간에서 로그인하기</button>;
+  } else if (!purchases.accountReady) {
+    // RevenueCat 사용자가 로그인한 계정과 맞는지 확인되기 전에는 결제를 열지 않습니다.
+    notice = '결제 계정을 확인하고 있어요. 오래 걸리면 다시 시도해 주세요.';
+    action = <button type="button" className="btn btn--primary btn--block" onClick={purchases.retryAccount}>결제 계정 다시 확인</button>;
   } else if (credits === undefined) {
     notice = '구매 상태를 확인하고 있어요.';
     action = <button type="button" className="btn btn--primary btn--block" disabled>잠시만요…</button>;
-  } else if (credits === null || !credits.enforced) {
-    // 서버에 물을 수 없거나(오프라인 등) 오픈 기간이면 결제 없이 진행. 서버가 최종 판단합니다.
+  } else if (credits === null) {
+    // 조회 실패는 '무료 이용'이 아닙니다. 확인되기 전에는 시작하지 않고 다시 확인하게 합니다.
+    notice = '이용권을 확인하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요.';
+    action = <button type="button" className="btn btn--primary btn--block" onClick={() => setCreditsTry((n) => n + 1)}>이용권 다시 확인</button>;
+  } else if (!credits.enforced) {
+    // 서버가 오픈 기간(무료)이라고 알려 준 경우만 결제 없이 진행합니다.
     action = <button type="button" className="btn btn--primary btn--block" onClick={start}>심층 상담 시작하기</button>;
   } else if (credits.deepCredits > 0) {
     notice = `구매해 둔 심층 상담 ${credits.deepCredits}회가 있어요. 이 상담에 1회를 써요.`;

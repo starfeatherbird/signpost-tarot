@@ -169,7 +169,35 @@ describe('session reducer', () => {
     expect(getSaveStatus(s)).toBe('changed');
     s = sessionReducer(s, { type: 'markSaved', recordId: 'r1', version: getContentVersion(s) });
     expect(getSaveStatus(s)).toBe('saved');
-    s = sessionReducer(s, { type: 'addFollowUp', followUp: { question: 'q', answer: 'a', isSample: true, askedAt: 'x' } });
+    s = sessionReducer(s, { type: 'addFollowUp', consultationId: s.consultationId, followUp: { question: 'q', answer: 'a', isSample: true, askedAt: 'x' } });
+    expect(getSaveStatus(s)).toBe('changed');
+  });
+
+  it('요청 당시와 다른 상담의 추가 질문 응답은 무시한다', () => {
+    const s = createInitialSession();
+    const next = sessionReducer(s, { type: 'addFollowUp', consultationId: 'other', followUp: { question: 'q', answer: 'a', isSample: true, askedAt: 'x' } });
+    expect(next.followUps).toHaveLength(0);
+  });
+
+  it('기록의 행동 체크가 바뀌면 초안에서 직접 바꾸지 않은 항목은 기록 값으로 맞추고 저장 상태는 유지한다', () => {
+    let s = createInitialSession();
+    s = sessionReducer(s, { type: 'analysisSucceeded', result });
+    s = sessionReducer(s, { type: 'markSaved', recordId: 'r1', version: getContentVersion(s) });
+    s = sessionReducer(s, { type: 'syncActionChecks', consultationId: s.consultationId, recordChecks: ['a'] });
+    expect(s.actionChecks).toEqual(['a']);
+    expect(getSaveStatus(s)).toBe('saved');
+    expect(sessionReducer(s, { type: 'syncActionChecks', consultationId: 'other', recordChecks: ['b'] }).actionChecks).toEqual(['a']);
+  });
+
+  it('초안에서 직접 바꾼 체크는 기록 쪽 변경 위에 그대로 얹힌다 (다른 기기의 체크도 지우지 않는다)', () => {
+    let s = createInitialSession();
+    s = sessionReducer(s, { type: 'analysisSucceeded', result });
+    s = sessionReducer(s, { type: 'toggleAction', action: 'x' });
+    s = sessionReducer(s, { type: 'markSaved', recordId: 'r1', version: getContentVersion(s) }); // 기준: ['x']
+    s = sessionReducer(s, { type: 'toggleAction', action: 'y' }); // 초안에서 y 추가, x 해제
+    s = sessionReducer(s, { type: 'toggleAction', action: 'x' });
+    s = sessionReducer(s, { type: 'syncActionChecks', consultationId: s.consultationId, recordChecks: ['x', 'z'] }); // 다른 기기에서 z 체크
+    expect([...s.actionChecks].sort()).toEqual(['y', 'z']);
     expect(getSaveStatus(s)).toBe('changed');
   });
 });

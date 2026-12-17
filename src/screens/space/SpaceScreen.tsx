@@ -37,7 +37,8 @@ export function SpaceScreen({ records, auth, purchases, theme, onToggleTheme }: 
     setBusy(true);
     setFeedback(null);
     try {
-      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const now = new Date(); // 파일명 날짜는 기기(한국) 날짜 기준
+      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
       const how = await saveTextFile(`${APP_NAME}-기록-${stamp}.json`, records.exportJson());
       setFeedback({ ok: true, message: how === 'shared' ? `기록 ${count}개를 파일로 공유했어요.` : `기록 ${count}개를 파일로 저장했어요.` });
     } catch (err) {
@@ -54,9 +55,9 @@ export function SpaceScreen({ records, auth, purchases, theme, onToggleTheme }: 
     try {
       const text = await pickTextFile();
       if (text === null) return;
-      const result = records.importFromText(text);
+      const result = await records.importFromText(text);
       if (result.ok) {
-        const parts = [`${result.added ?? 0}개 추가`, ...(result.updated ? [`${result.updated}개 갱신`] : [])];
+        const parts = [`${result.added ?? 0}개 추가`, ...(result.updated ? [`${result.updated}개 갱신`] : []), ...(result.skipped ? [`읽을 수 없는 ${result.skipped}개 제외`] : []), ...(result.deletedOnServer ? [`서버에서 삭제된 ${result.deletedOnServer}개 제외`] : [])];
         setFeedback({ ok: true, message: `기록을 불러왔어요. ${parts.join(', ')}.` });
       } else {
         setFeedback({ ok: false, message: result.reason });
@@ -121,7 +122,7 @@ export function SpaceScreen({ records, auth, purchases, theme, onToggleTheme }: 
       <ConfirmDialog
         open={confirmClear}
         title="모든 기록을 삭제할까요?"
-        description={`저장된 상담 ${count}개가 이 기기에서 지워지고 되돌릴 수 없어요. 먼저 파일로 저장해 둘 수도 있어요.`}
+        description={records.synced ? `이 기기에 있는 상담 ${count}개가 지워져요. 로그인 중이라 이 계정의 모든 기기에서도 삭제되고 되돌릴 수 없어요. 먼저 파일로 저장해 둘 수도 있어요.` : `저장된 상담 ${count}개가 이 기기에서 지워지고 되돌릴 수 없어요. 먼저 파일로 저장해 둘 수도 있어요.`}
         actions={[
           { label: '삭제하기', kind: 'danger', onClick: clearAll },
           { label: '취소', kind: 'secondary', onClick: () => setConfirmClear(false) },
@@ -178,7 +179,7 @@ function AccountPanel({ auth, records }: { auth: AuthApi; records: RecordsApi })
     : syncStatus.state === 'error'
       ? `서버와 맞추지 못했어요. ${syncStatus.error ?? ''}`
       : syncStatus.lastSyncAt
-        ? `기록 ${records.records.length}개 · ${formatDateTime(syncStatus.lastSyncAt)}에 맞춤`
+        ? `기록 ${records.records.length}개 · ${formatDateTime(syncStatus.lastSyncAt)}에 맞춤${syncStatus.skipped ? ` · 읽을 수 없는 기록 ${syncStatus.skipped}개는 건너뛰었어요` : ''}`
         : '';
 
   if (!auth.ready) return null;
@@ -247,8 +248,14 @@ function PurchasePanel({ purchases, onFeedback }: { purchases: PurchasesApi; onF
     else if (r.outcome === 'error') onFeedback({ ok: false, message: r.message ?? '결제를 마치지 못했어요.' });
   };
   const restore = async () => {
-    const free = await purchases.restore();
-    onFeedback(free ? { ok: true, message: '이전 구매를 되살렸어요. 광고가 나오지 않아요.' } : { ok: true, message: '되살릴 구매가 없어요. 구매할 때 쓴 Google 계정으로 로그인되어 있는지 확인해 주세요.' });
+    const r = await purchases.restore();
+    onFeedback(
+      r === 'restored'
+        ? { ok: true, message: '이전 구매를 되살렸어요. 광고가 나오지 않아요.' }
+        : r === 'none'
+          ? { ok: true, message: '되살릴 구매가 없어요. 구매할 때 쓴 Google 계정으로 로그인되어 있는지 확인해 주세요.' }
+          : { ok: false, message: '구매를 확인하지 못했어요. 인터넷 연결을 확인하고 잠시 뒤 다시 시도해 주세요.' },
+    );
   };
   return (
     <section className="panel panel--flat" aria-label="구매">

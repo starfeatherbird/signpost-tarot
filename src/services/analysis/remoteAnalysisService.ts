@@ -36,9 +36,16 @@ export function createRemoteAnalysisService(config: RemoteConfig): AnalysisServi
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     signal?.addEventListener('abort', () => controller.abort());
+    // 로그인 안 함(null)과 로그인 상태 조회 실패(예외)를 구분합니다. 조회 실패를 익명 호출로 바꾸면 사용자 한도·구매 확인을 우회하게 됩니다.
+    let token: string;
+    try {
+      token = (await config.getAccessToken?.()) ?? config.anonKey;
+    } catch {
+      clearTimeout(timer);
+      throw new AnalysisError('로그인 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.', true);
+    }
     let res: Response;
     try {
-      const token = (await config.getAccessToken?.().catch(() => null)) ?? config.anonKey;
       res = await fetch(endpoint, {
         method: 'POST',
         headers: {

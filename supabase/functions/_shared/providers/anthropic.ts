@@ -39,8 +39,8 @@ export async function callAnthropic(apiKey: string, call: ProviderCall): Promise
     if (err instanceof ProviderError) throw err;
     if (err instanceof Anthropic.APIError) {
       const status = err.status ?? 0;
-      throw new ProviderError(`Anthropic ${status}: ${err.message}`, status ? classifyStatus(status) : 'network', status || undefined);
+      throw new ProviderError(`Anthropic ${status}`, status ? classifyStatus(status) : 'network', status || undefined);
     }
-    throw new ProviderError(err instanceof Error ? err.message : String(err), 'network');
+    throw new ProviderError('Anthropic 호출 오류', 'network');
   }
 }

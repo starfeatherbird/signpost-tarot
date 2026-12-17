@@ -151,3 +151,45 @@ export function assertCards(cards: unknown): DrawnCard[] {
   }
   return drawn.map((c) => ({ cardId: c.cardId, positionId: c.positionId, reversed: c.reversed === true }));
 }
+
+// ── 추가 질문 요청의 심층 결과 요약 검증 ─────────────────
+const SUMMARY_MAX_TEXT = MAX_TEXT;
+const SUMMARY_MAX_ITEMS = 8;
+
+function summaryText(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new ProviderError(`심층 결과의 ${field} 가 올바르지 않아요.`, 'bad_request', 400);
+  if (value.length > SUMMARY_MAX_TEXT) throw new ProviderError(`심층 결과의 ${field} 가 너무 길어요.`, 'bad_request', 400);
+  return value.trim();
+}
+
+/**
+ * 추가 질문 요청이 보낸 심층 결과 요약(priority·criteriaSummary·executionSteps·obstacles)을 검증합니다.
+ * 형식이 틀리면 400(bad_request) ProviderError. 프롬프트가 쓰는 필드만 돌려줍니다.
+ */
+export function parseDeepSummary(value: unknown): DeepReadingResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new ProviderError('심층 결과가 올바르지 않아요.', 'bad_request', 400);
+  const v = value as Record<string, unknown>;
+  const steps = v.executionSteps;
+  const obstacles = v.obstacles;
+  if (!Array.isArray(steps) || steps.length > SUMMARY_MAX_ITEMS) throw new ProviderError('심층 결과의 실행 순서가 올바르지 않아요.', 'bad_request', 400);
+  if (!Array.isArray(obstacles) || obstacles.length > SUMMARY_MAX_ITEMS) throw new ProviderError('심층 결과의 장애물이 올바르지 않아요.', 'bad_request', 400);
+  return {
+    kind: 'deep',
+    priority: summaryText(v.priority, 'priority'),
+    criteriaSummary: summaryText(v.criteriaSummary, 'criteriaSummary'),
+    executionSteps: steps.map((s, i) => summaryText(s, `executionSteps[${i}]`)),
+    obstacles: obstacles.map((o, i) => {
+      if (!o || typeof o !== 'object') throw new ProviderError(`심층 결과의 obstacles[${i}] 가 올바르지 않아요.`, 'bad_request', 400);
+      return { obstacle: summaryText((o as Record<string, unknown>).obstacle, `obstacles[${i}]`), response: '' };
+    }),
+    reasons: [],
+    alternatives: [],
+    actions: [],
+    perspectives: [],
+    notes: [],
+    comparisons: [],
+    fitConditions: [],
+    isSample: false,
+    generatedAt: '',
+  } as DeepReadingResult;
+}

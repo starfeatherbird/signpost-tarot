@@ -85,3 +85,16 @@ describe('rateLimit', () => {
     expect(retryAfterSeconds(undefined, now)).toBe(60);
   });
 });
+
+describe('rateLimit — 개별 한도 거절은 전체 예산을 쓰지 않는다 (IJ-09)', () => {
+  it('사용자 한도에서 막히면 global 카운터를 올리지 않는다', async () => {
+    const keys: string[] = [];
+    const hit: HitFn = async (key) => {
+      keys.push(key);
+      return { allowed: !key.startsWith('user:u1:hour'), remaining: 0, reset_at: new Date(Date.now() + 1000).toISOString() };
+    };
+    const decision = await checkRateLimit(hit, { ipHash: 'x', userId: 'u1' }, DEFAULT_LIMITS);
+    expect(decision.allowed).toBe(false);
+    expect(keys).toEqual(['user:u1:hour']);
+  });
+});

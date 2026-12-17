@@ -35,6 +35,8 @@ export function useAuth() {
       if (!active) return;
       setUser(toUser(data.session));
       setReady(true);
+    }).catch(() => {
+      if (active) setReady(true); // 세션을 못 읽어도 비회원으로 계속 쓸 수 있게 합니다.
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (active) setUser(toUser(session));

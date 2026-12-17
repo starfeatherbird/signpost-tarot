@@ -10,11 +10,12 @@ import { callAnthropic, type ProviderCall } from '../_shared/providers/anthropic
 import { callGemini } from '../_shared/providers/gemini.ts';
 import { candidateLabel, parseCandidates, ProviderError, runWithFallback, type Candidate } from '../_shared/registry.ts';
 import { BASIC_SCHEMA, DEEP_SCHEMA, FOLLOWUP_SCHEMA, type JsonSchema } from '../_shared/schema.ts';
-import type { DeepReadingResult, Provenance, ReadingRequest } from '../_shared/types.ts';
-import { assertCards, normalizeBasic, normalizeDeep, normalizeFollowUp } from '../_shared/validate.ts';
+import type { Provenance, ReadingRequest } from '../_shared/types.ts';
+import { assertCards, normalizeBasic, normalizeDeep, normalizeFollowUp, parseDeepSummary } from '../_shared/validate.ts';
+import { authFailure, isAnonToken, readBearer, type AuthResult } from '../_shared/auth.ts';
 import { checkRateLimit, clientIp, hashIp, parseLimits, retryAfterSeconds, type HitResult } from '../_shared/rateLimit.ts';
 import { buildUsageRow, type UsageRow } from '../_shared/usage.ts';
-import { checkDeepAccess, DEEP_ACCESS_MESSAGES, fetchSubscriber, unusedTransactions, type DeepUsesStore } from '../_shared/purchases.ts';
+import { checkDeepAccess, DEEP_ACCESS_MESSAGES, fetchSubscriber, releaseDeepCredit, unusedTransactions, type DeepUsesStore } from '../_shared/purchases.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 /** tarot_deep_uses 표 (supabase/sql/deep_uses.sql) 읽기·쓰기 */
@@ -28,6 +29,10 @@ function createDeepUsesStore(admin: ReturnType<typeof createClient>): DeepUsesSt
     },
     async record(userId, consultationId, transactionId) {
       const { error } = await admin.from('tarot_deep_uses').insert({ user_id: userId, consultation_id: consultationId, transaction_id: transactionId });
+      if (error) throw new Error(error.message);
+    },
+    async release(userId, consultationId, transactionId) {
+      const { error } = await admin.from('tarot_deep_uses').delete().eq('user_id', userId).eq('consultation_id', consultationId).eq('transaction_id', transactionId);
       if (error) throw new Error(error.message);
     },
   };
@@ -82,15 +87,14 @@ function parseRequest(body: Record<string, unknown>): ReadingRequest {
   if (kind === 'deep') return { kind, input: { ...base, deepAnswers: cleanAnswers(raw.deepAnswers) } };
   if (kind === 'followUp') {
     const question = clip(raw.question, MAX_FIELD).trim();
-    const deepResult = raw.deepResult;
     if (!question) throw new ProviderError('질문이 비어 있어요.', 'bad_request', 400);
-    if (!deepResult || typeof deepResult !== 'object') throw new ProviderError('심층 결과가 없어요.', 'bad_request', 400);
+    const deepResult = parseDeepSummary(raw.deepResult); // 형식·길이가 틀리면 400
     return {
       kind,
       input: {
         ...base,
         deepAnswers: cleanAnswers(raw.deepAnswers),
-        deepResult: deepResult as DeepReadingResult,
+        deepResult,
         question,
       },
     };
@@ -100,18 +104,22 @@ function parseRequest(body: Record<string, unknown>): ReadingRequest {
 
 /**
  * Authorization 헤더의 토큰이 로그인한 사용자의 것이면 그 id 를 돌려줍니다.
- * anon 키(로그인 안 함)나 확인 실패면 null → IP 기준으로 처리합니다.
+ * - 헤더가 없거나 anon 키(로그인 안 함)면 userId=null → IP 기준으로 처리합니다.
+ * - 사용자 토큰으로 보이는데 확인에 실패하면 익명으로 넘기지 않고 401(토큰 문제) / 503(인증 서비스 장애)로 돌려보냅니다.
  */
-async function resolveUserId(admin: ReturnType<typeof createClient>, headers: Headers): Promise<string | null> {
-  const auth = headers.get('authorization') ?? '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (!token || token === (Deno.env.get('SUPABASE_ANON_KEY') ?? '')) return null;
+async function resolveUser(admin: ReturnType<typeof createClient>, headers: Headers): Promise<AuthResult> {
+  const bearer = readBearer(headers.get('authorization'));
+  if (bearer.kind === 'invalid') return authFailure(401); // 헤더는 있는데 Bearer 형식이 아니면 익명으로 넘기지 않습니다.
+  const token = bearer.kind === 'token' ? bearer.token : '';
+  if (isAnonToken(token, Deno.env.get('SUPABASE_ANON_KEY') ?? '')) return { ok: true, userId: null };
   try {
     const { data, error } = await admin.auth.getUser(token);
-    if (error || !data.user) return null;
-    return data.user.id;
-  } catch {
-    return null;
+    if (error) return authFailure(error.status);
+    if (!data.user) return authFailure(401);
+    return { ok: true, userId: data.user.id };
+  } catch (err) {
+    console.error('[tarot-reading] auth lookup failed', err);
+    return authFailure(undefined);
   }
 }
 
@@ -132,7 +140,9 @@ Deno.serve(async (req) => {
 
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const ipHash = await hashIp(clientIp(req.headers));
-  const userId = await resolveUserId(admin, req.headers);
+  const user = await resolveUser(admin, req.headers);
+  if (!user.ok) return json({ error: user.message }, user.status);
+  const userId = user.userId;
   const revenueCatKey = Deno.env.get('REVENUECAT_SECRET_KEY') ?? '';
   const deepUses = createDeepUsesStore(admin);
 
@@ -173,7 +183,7 @@ Deno.serve(async (req) => {
 
   // ── 호출 횟수 제한 ──────────────────────────────
   // IP 별 시간당/하루 + 전체 하루 한도. 횟수 기록은 service role 로만 접근하는 테이블에 둡니다.
-  // 기록 테이블에 문제가 있으면(미생성 등) 로그만 남기고 통과시킵니다(앱이 멈추지 않게).
+  // 한도를 확인하지 못하면(DB 장애 등) 비용이 드는 AI 호출을 하지 않고 503 으로 돌려보냅니다.
   try {
     const hit = async (key: string, windowSeconds: number, limit: number): Promise<HitResult> => {
       const { data, error } = await admin.rpc('tarot_rate_limit_hit', { p_key: key, p_window_seconds: windowSeconds, p_limit: limit });
@@ -200,11 +210,17 @@ Deno.serve(async (req) => {
       });
     }
   } catch (err) {
-    console.error('[tarot-reading] rate limit check failed (allowing request)', err);
+    console.error('[tarot-reading] rate limit check failed (rejecting request)', err);
+    return new Response(JSON.stringify({ error: '지금은 요청을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.' }), {
+      status: 503,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Retry-After': '30' },
+    });
   }
 
   // ── 심층 구매 확인 ──────────────────────────────
   // REVENUECAT_SECRET_KEY 가 설정된 뒤부터만 확인합니다(오픈 기간에는 무료). 기본 상담은 항상 무료.
+  // consumed: 이 요청에서 방금 사용 처리한 거래. 결과를 만들지 못하면 되돌립니다.
+  let consumed: string | null = null;
   if (revenueCatKey && (request.kind === 'deep' || request.kind === 'followUp')) {
     try {
       const access = await checkDeepAccess(request.kind, userId, request.input.consultationId, () => fetchSubscriber(revenueCatKey, userId!), deepUses);
@@ -212,28 +228,59 @@ Deno.serve(async (req) => {
         await logUsage(buildUsageRow({ kind: request.kind, ok: false, errorKind: `payment:${access.reason}`, durationMs: Date.now() - startedAt, ipHash, userId }));
         return json({ error: DEEP_ACCESS_MESSAGES[access.reason], code: 'payment_required', reason: access.reason }, 402);
       }
-      if (access.consumed) console.log(`[tarot-reading] deep credit used tx=${access.consumed}`);
+      if (access.consumed) {
+        consumed = access.consumed;
+        console.log(`[tarot-reading] deep credit used tx=${access.consumed}`);
+      }
     } catch (err) {
       console.error('[tarot-reading] purchase check failed', err);
       return json({ error: '구매 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.' }, 502);
     }
   }
 
+  /** 결과를 못 만들었을 때, 이 요청에서 방금 쓴 이용권을 되돌립니다 (이전 요청에서 쓴 것은 건드리지 않음). */
+  const releaseCredit = async () => {
+    if (!consumed || !userId || !request.input.consultationId) return;
+    const consultationId = request.input.consultationId;
+    // 같은 상담에서 이 요청이 시작된 뒤 성공한 심층/추가 질문 요청이 있으면(동시 요청) 되돌리지 않습니다.
+    // 상담 id 는 사용 기록에 없으므로 같은 사용자의 성공 기록으로 보수적으로 판단합니다.
+    const otherSucceeded = async () => {
+      const { count, error } = await admin
+        .from('tarot_usage_log')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('ok', true)
+        .in('kind', ['deep', 'followUp'])
+        .gte('created_at', new Date(startedAt).toISOString());
+      if (error) throw new Error(error.message);
+      return (count ?? 0) > 0;
+    };
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const outcome = await releaseDeepCredit(deepUses, userId, consultationId, consumed, otherSucceeded);
+        console.log(`[tarot-reading] deep credit ${outcome} tx=${consumed}`);
+        return;
+      } catch (err) {
+        // 권한 오류(supabase/sql/deep_uses_delete_grant.sql 미적용 등)나 DB 장애. 이용권이 소진된 채 남을 수 있어 로그로 추적합니다.
+        console.error(`[tarot-reading] credit release FAILED (attempt ${attempt}) user=${userId} tx=${consumed}`, err instanceof Error ? err.message : 'unknown');
+      }
+    }
+  };
+
   const keys = {
     anthropic: Deno.env.get('ANTHROPIC_API_KEY') ?? '',
     gemini: Deno.env.get('GEMINI_API_KEY') ?? '',
   };
   const candidates = parseCandidates(Deno.env.get('TAROT_MODELS'));
-  const call: Omit<ProviderCall, 'model'> = {
-    system: SYSTEM_PROMPT,
-    user: buildUserMessage(request),
-    schema: schemaFor(request.kind),
-    maxTokens: request.kind === 'followUp' ? 2000 : 8000,
-    effort: 'low',
-  };
-
   const attempts: string[] = [];
   try {
+    const call: Omit<ProviderCall, 'model'> = {
+      system: SYSTEM_PROMPT,
+      user: buildUserMessage(request), // 프롬프트 생성 오류도 아래에서 정상 오류 응답으로 처리합니다.
+      schema: schemaFor(request.kind),
+      maxTokens: request.kind === 'followUp' ? 2000 : 8000,
+      effort: 'low',
+    };
     const outcome = await runWithFallback(
       candidates,
       async (candidate: Candidate) => {
@@ -263,7 +310,9 @@ Deno.serve(async (req) => {
     await logUsage(buildUsageRow({ kind: request.kind, ok: true, provider: result.source?.provider, model: result.source?.model, promptVersion: result.source?.promptVersion, durationMs: Date.now() - startedAt, fallbackCount: outcome.fallbackFrom.length, ipHash, userId }));
     return json({ kind: request.kind, result });
   } catch (err) {
-    console.error('[tarot-reading] all candidates failed', err);
+    // 공급자 원문 예외는 남기지 않고 분류와 상태 코드만 기록합니다.
+    console.error('[tarot-reading] all candidates failed', err instanceof ProviderError ? `${err.kind} ${err.status ?? ''}` : 'unexpected error');
+    await releaseCredit();
     const message = err instanceof ProviderError && err.kind === 'config'
       ? '분석 서비스가 아직 준비되지 않았어요. (서버 키 설정 필요)'
       : '지금은 결과를 정리하지 못했어요. 잠시 후 다시 시도해 주세요.';

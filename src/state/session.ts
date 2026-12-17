@@ -49,6 +49,8 @@ export interface SessionState {
   /** 저장된 기록 ID 와 그 때의 내용 버전 (변경 감지용) */
   savedRecordId: string | null;
   savedVersion: string | null;
+  /** 마지막으로 저장한(또는 기록과 맞춘) 시점의 행동 체크. 초안에서 직접 바꾼 체크를 가려내는 기준입니다. */
+  savedChecks?: string[];
   analysisStatus: AnalysisStatus;
   analysisError: string | null;
 }
@@ -103,7 +105,10 @@ export type SessionAction =
   | { type: 'analysisSucceeded'; result: ReadingResult }
   | { type: 'deepAnalysisSucceeded'; result: DeepReadingResult }
   | { type: 'analysisFailed'; message: string }
-  | { type: 'addFollowUp'; followUp: FollowUp }
+  /** consultationId: 요청 당시의 상담. 지금 상담과 다르면(새 상담을 시작함) 무시합니다. */
+  | { type: 'addFollowUp'; followUp: FollowUp; consultationId: string }
+  /** 저장된 기록의 행동 체크가 바뀌었을 때(기록장 수정·동기화·가져오기) 같은 상담의 초안과 합칩니다 */
+  | { type: 'syncActionChecks'; consultationId: string; recordChecks: string[] }
   | { type: 'toggleAction'; action: string }
   | { type: 'setRateLimited'; until: string | null }
   | { type: 'markSaved'; recordId: string; version: string }
@@ -169,7 +174,22 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case 'analysisFailed':
       return { ...state, analysisStatus: 'error', analysisError: action.message };
     case 'addFollowUp':
+      if (action.consultationId !== state.consultationId) return state;
       return { ...state, followUps: [...state.followUps, action.followUp] };
+    case 'syncActionChecks': {
+      if (action.consultationId !== state.consultationId || !state.savedRecordId) return state;
+      const record = action.recordChecks;
+      const base = state.savedChecks ?? record; // 기준을 모르는 예전 초안은 초안의 차이를 모두 직접 바꾼 것으로 봄
+      if (record.length === base.length && record.every((a) => base.includes(a))) return state; // 기록의 체크가 그대로
+      // 초안에서 직접 바꾼 체크(추가·해제)만 최신 기록 위에 얹습니다.
+      const added = state.actionChecks.filter((a) => !base.includes(a));
+      const removed = base.filter((a) => !state.actionChecks.includes(a));
+      const merged = [...record.filter((a) => !removed.includes(a)), ...added.filter((a) => !record.includes(a))];
+      // 이미 저장된 내용과 같은 상태였다면(직접 바꾼 게 없었다면) 기록 쪽 변화를 '변경됨'으로 보지 않습니다.
+      const wasSaved = state.savedVersion === getContentVersion(state);
+      const next = { ...state, actionChecks: merged, savedChecks: record };
+      return wasSaved ? { ...next, savedVersion: getContentVersion(next) } : next;
+    }
     case 'toggleAction':
       return {
         ...state,
@@ -180,7 +200,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case 'setRateLimited':
       return { ...state, rateLimitedUntil: action.until };
     case 'markSaved':
-      return { ...state, savedRecordId: action.recordId, savedVersion: action.version };
+      return { ...state, savedRecordId: action.recordId, savedVersion: action.version, savedChecks: state.actionChecks };
     case 'reset':
       // 호출 제한 상태는 새 상담을 시작해도 유지됩니다.
       return { ...createInitialSession(), rateLimitedUntil: state.rateLimitedUntil };

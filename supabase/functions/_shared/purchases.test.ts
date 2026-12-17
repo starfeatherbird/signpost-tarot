@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkDeepAccess, parseSubscriber, unusedTransactions, type DeepUsesStore } from './purchases.ts';
+import { checkDeepAccess, parseSubscriber, releaseDeepCredit, unusedTransactions, type DeepUsesStore } from './purchases.ts';
 
 function fakeStore(initial: { user: string; consultation: string; tx: string }[] = []): DeepUsesStore & { rows: typeof initial } {
   const rows = [...initial];
@@ -11,6 +11,10 @@ function fakeStore(initial: { user: string; consultation: string; tx: string }[]
     },
     async record(userId, consultationId, transactionId) {
       rows.push({ user: userId, consultation: consultationId, tx: transactionId });
+    },
+    async release(userId, consultationId, transactionId) {
+      const i = rows.findIndex((r) => r.user === userId && r.consultation === consultationId && r.tx === transactionId);
+      if (i >= 0) rows.splice(i, 1);
     },
   };
 }
@@ -55,5 +59,31 @@ describe('심층 구매 확인', () => {
   it('다른 사용자의 거래는 섞이지 않는다', async () => {
     const store = fakeStore([{ user: 'u2', consultation: 'x', tx: 'a' }]);
     expect(await checkDeepAccess('deep', 'u1', 'c1', snapWith(['a']), store)).toEqual({ allowed: true, consumed: 'a' });
+  });
+});
+
+describe('이용권 반환 (IJ-05, R09, R18)', () => {
+  it('이 요청이 넣은 거래만 정확히 되돌리고, 이전 요청에서 쓴 거래는 그대로 둔다', async () => {
+    const store = fakeStore([{ user: 'u1', consultation: 'old', tx: 'a' }]);
+    const access = await checkDeepAccess('deep', 'u1', 'c1', snapWith(['a', 'b']), store);
+    expect(access).toEqual({ allowed: true, consumed: 'b' });
+    expect(await releaseDeepCredit(store, 'u1', 'c1', 'b', async () => false)).toBe('released');
+    expect(store.rows).toEqual([{ user: 'u1', consultation: 'old', tx: 'a' }]);
+    // 되돌린 뒤 같은 거래로 다시 시작할 수 있다
+    expect(await checkDeepAccess('deep', 'u1', 'c2', snapWith(['a', 'b']), store)).toEqual({ allowed: true, consumed: 'b' });
+  });
+
+  it('같은 상담의 다른 요청이 성공했을 수 있으면 되돌리지 않는다 (확인 실패도 마찬가지)', async () => {
+    const store = fakeStore();
+    await checkDeepAccess('deep', 'u1', 'c1', snapWith(['a']), store);
+    expect(await releaseDeepCredit(store, 'u1', 'c1', 'a', async () => true)).toBe('kept');
+    expect(await releaseDeepCredit(store, 'u1', 'c1', 'a', async () => { throw new Error('db'); })).toBe('kept');
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it('삭제 자체가 실패하면 예외를 올려 호출 쪽이 로그로 남길 수 있다', async () => {
+    const store = fakeStore();
+    store.release = async () => { throw new Error('permission denied'); };
+    await expect(releaseDeepCredit(store, 'u1', 'c1', 'a', async () => false)).rejects.toThrow('permission denied');
   });
 });

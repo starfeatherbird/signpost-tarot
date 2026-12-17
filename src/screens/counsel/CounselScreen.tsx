@@ -110,10 +110,20 @@ export function CounselScreen({ state, dispatch, records, auth, purchases, onOpe
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.step]);
 
+  // 상담이 바뀌면(새 상담·계정 전환으로 초안 교체) 진행 중이던 분석 응답이 새 상담에 섞이지 않게 합니다.
+  const lastConsultationId = useRef(state.consultationId);
+  useEffect(() => {
+    if (lastConsultationId.current === state.consultationId) return;
+    lastConsultationId.current = state.consultationId;
+    requestSeq.current += 1;
+    inFlight.current = false;
+  }, [state.consultationId]);
+
   const askFollowUp = async (question: string) => {
     if (!state.deepResult) return;
+    const consultationId = state.consultationId; // 요청 당시 상담. 응답이 늦게 와도 다른 상담에 붙지 않게 reducer 가 확인합니다.
     const { answer, isSample } = await analysisService.askFollowUp({
-      consultationId: state.consultationId,
+      consultationId,
       concern: state.concern,
       answers: state.answers,
       deepAnswers: state.deepAnswers,
@@ -122,7 +132,7 @@ export function CounselScreen({ state, dispatch, records, auth, purchases, onOpe
       deepResult: state.deepResult,
       question,
     });
-    dispatch({ type: 'addFollowUp', followUp: { question, answer, isSample, askedAt: new Date().toISOString() } });
+    dispatch({ type: 'addFollowUp', consultationId, followUp: { question, answer, isSample, askedAt: new Date().toISOString() } });
   };
 
   /** 기록 저장. 성공하면 true */

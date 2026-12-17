@@ -33,6 +33,8 @@ export function authRedirectUrl(): string {
 /** 현재 로그인 토큰. 서버 함수 호출에 붙여 사람 기준 한도를 적용받습니다. 없으면 null(익명). */
 export async function getAccessToken(): Promise<string | null> {
   if (!supabase) return null;
-  const { data } = await supabase.auth.getSession();
+  const { data, error } = await supabase.auth.getSession();
+  // 토큰 갱신 실패 등 조회 오류는 '로그인 안 함(null)'과 구분해 예외로 알립니다 (익명 호출로 바뀌지 않게).
+  if (error) throw error;
   return data.session?.access_token ?? null;
 }

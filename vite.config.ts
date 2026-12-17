@@ -22,7 +22,8 @@ const pwa = VitePWA({
       {
         urlPattern: ({ url }) => url.pathname.includes('/cards/'),
         handler: 'CacheFirst',
-        options: { cacheName: 'card-images', expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 90 } },
+        // 카드 이미지를 바꿔 배포할 때마다 cacheName 의 숫자를 올립니다.
+        options: { cacheName: 'card-images-v2', expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 90 } },
       },
       {
         urlPattern: ({ url }) => url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://cdn.jsdelivr.net',

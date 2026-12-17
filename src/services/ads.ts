@@ -67,6 +67,12 @@ async function show(): Promise<void> {
       margin: 0,
       isTesting: AD_TESTING,
     });
+    if (!wanted) {
+      // 띄우는 동안 광고 제거가 확인됐다면 바로 거둡니다.
+      bannerOn = false;
+      setAdHeight(0);
+      await AdMob.removeBanner().catch(() => {});
+    }
   } catch (err) {
     bannerOn = false;
     console.warn('[ads] show failed', err);
@@ -79,6 +85,7 @@ export async function setBannerVisible(visible: boolean): Promise<void> {
   wanted = visible;
   if (visible) {
     if (!(await init())) return;
+    if (!wanted) return; // 초기화 중에 광고 제거 권한이 확인돼 숨기라는 요청이 왔을 수 있음
     if (hiddenForInput) return;
     await show();
   } else {

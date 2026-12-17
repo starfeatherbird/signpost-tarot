@@ -93,7 +93,7 @@ describe('records', () => {
 
   it('상품 구분 전 형식의 기록도 기본값을 채워 읽는다', () => {
     const storage = installFakeStorage();
-    const legacy = { id: 'r0', consultationId: 'c0', createdAt: 'x', concern: '옛 고민', answers: [], cards: draft.cards, result, followUpMemo: '' };
+    const legacy = { id: 'r0', consultationId: 'c0', createdAt: '2026-09-01T00:00:00.000Z', concern: '옛 고민', answers: [], cards: draft.cards, result, followUpMemo: '' };
     storage.setItem(STORAGE_KEYS.records, JSON.stringify([legacy]));
     const loaded = loadRecords();
     expect(loaded[0].plan).toBe('basic');
@@ -107,7 +107,7 @@ describe('records', () => {
     storage.setItem(STORAGE_KEYS.records, '{not json');
     expect(loadRecords()).toEqual([]);
 
-    const good: ConsultationRecord = { ...draft, id: 'r1', createdAt: 'x', updatedAt: 'x', followUpMemo: '' };
+    const good: ConsultationRecord = { ...draft, id: 'r1', createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z', followUpMemo: '' };
     storage.setItem(STORAGE_KEYS.records, JSON.stringify([good, { broken: true }, null]));
     const loaded = loadRecords();
     expect(loaded).toHaveLength(1);
